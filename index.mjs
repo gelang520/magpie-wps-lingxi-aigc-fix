@@ -912,6 +912,9 @@ function isPermissionDenied(error) {
 function chatErrorCode(error) {
   if (isAuditError(error)) return "audit_blocked"
   if (isPermissionDenied(error)) return error.upstreamCode
+  if (/^(quota_exhausted|account_cooldown|rate_limited)$/.test(String(error?.code))) {
+    return error.code
+  }
   return "upstream_error"
 }
 
@@ -1403,6 +1406,7 @@ function chatErrorStatus(error) {
   if (isAuditError(error)) return 400
   if (isPermissionDenied(error)) return 403
   const status = Number(error?.status) || 0
+  if (status === 429) return 429
   const text = String(error?.message || "")
   if (status === 401 || status === 403) {
     return /unauthor|登录|凭据|credential|cookie|sid/i.test(text) ? 401 : 404
@@ -1431,6 +1435,95 @@ const AIGC_SESSIONS_PATH = "/api/aigc/v3/assistant/sessions"
 
 const THINKING_OVERRIDE = process.env.MAGPIE_LINGXI_THINKING || ""
 const WITH_MCP = process.env.MAGPIE_LINGXI_WITH_MCP === "1"
+
+// Magpie 按响应状态轮换账号。这里再把已知坏账号短暂记住，避免一次批量请求把
+// 每个额度耗尽的账号都真实打一遍。只冷却对话入口；签到和额度查询不受影响。
+const accountCooldowns = new Map()
+const MAX_COOLDOWN_MS = 24 * 60 * 60 * 1000
+const COOLDOWN_QUOTA_MS = boundedCooldown(
+  process.env.MAGPIE_LINGXI_COOLDOWN_QUOTA_MS,
+  15 * 60 * 1000,
+)
+const COOLDOWN_RATE_MS = boundedCooldown(
+  process.env.MAGPIE_LINGXI_COOLDOWN_RATE_MS,
+  60 * 1000,
+)
+const COOLDOWN_DENIED_MS = boundedCooldown(
+  process.env.MAGPIE_LINGXI_COOLDOWN_DENIED_MS,
+  3 * 60 * 1000,
+)
+
+function boundedCooldown(value, fallback) {
+  if (value == null || value === "") return fallback
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback
+  return Math.min(Math.round(parsed), MAX_COOLDOWN_MS)
+}
+
+function cooldownKind(status, text) {
+  const detail = String(text ?? "")
+  if (/智点额度已用完|quota[_ ]?exhausted|insufficient[_ ]?quota/i.test(detail)) {
+    return { kind: "quota_exhausted", cooldownMs: COOLDOWN_QUOTA_MS }
+  }
+  if (status === 429 || /too many requests|rate[_ ]?limit/i.test(detail)) {
+    return { kind: "rate_limited", cooldownMs: COOLDOWN_RATE_MS }
+  }
+  if (status === 403 && /PermissionDenied|无权限/i.test(detail)) {
+    return { kind: "PermissionDenied", cooldownMs: COOLDOWN_DENIED_MS }
+  }
+  return null
+}
+
+function accountCooldown(cookie, nowMs = Date.now()) {
+  const key = identityOf(cookie)
+  const hit = accountCooldowns.get(key)
+  if (!hit) return null
+  if (nowMs >= hit.until) {
+    accountCooldowns.delete(key)
+    return null
+  }
+  const retryAfterMs = hit.until - nowMs
+  return {
+    code: hit.kind === "quota_exhausted" ? "quota_exhausted" : "account_cooldown",
+    kind: hit.kind,
+    retryAfterMs,
+    message: hit.kind === "quota_exhausted"
+      ? `WPS 账号智点额度已用完，${Math.ceil(retryAfterMs / 1000)} 秒内跳过该账号`
+      : `WPS 账号临时不可用（${hit.kind}），${Math.ceil(retryAfterMs / 1000)} 秒内跳过该账号`,
+  }
+}
+
+function noteAccountCooldown(cookie, error, nowMs = Date.now()) {
+  if (!error?.cooldownMs) return
+  accountCooldowns.set(identityOf(cookie), {
+    kind: error.cooldownKind || "upstream_error",
+    until: nowMs + error.cooldownMs,
+  })
+}
+
+function clearAccountCooldowns() {
+  accountCooldowns.clear()
+}
+
+function aigcHttpError(prefix, response, text) {
+  const detail = text.slice(0, 200)
+  const error = new Error(`${prefix}: HTTP ${response.status}${detail ? `：${detail}` : ""}`)
+  error.status = response.status
+  const classified = cooldownKind(response.status, text)
+  if (classified) {
+    error.cooldownKind = classified.kind
+    error.cooldownMs = classified.cooldownMs
+    // 额度耗尽不是登录失效。返回 429 让宿主优先换账号，而不是把它当成凭据过期。
+    if (classified.kind === "quota_exhausted" || response.status === 429) {
+      error.status = 429
+      error.code = classified.kind
+    } else {
+      error.code = classified.kind
+    }
+  }
+  if (isAuditError(error)) error.code = "audit_blocked"
+  return error
+}
 
 function thinkingModeFor(effort) {
   if (THINKING_OVERRIDE === "auto" || THINKING_OVERRIDE === "disabled" || THINKING_OVERRIDE === "off") return THINKING_OVERRIDE
@@ -2027,11 +2120,8 @@ async function consumeAigcRound({ base, cookie, payload, requestedModel, toolNam
   }
   if (!upstream.ok) {
     const text = await upstream.text().catch(() => "")
-    let errorBody
-    try { errorBody = JSON.parse(text) } catch { errorBody = { message: text } }
-    const error = new Error(`WPS 灵犀网页上游响应异常: HTTP ${upstream.status}${text ? `：${text.slice(0, 200)}` : ""}`)
-    error.status = upstream.status
-    if (isAuditError(errorBody)) error.code = "audit_blocked"
+    const error = aigcHttpError("WPS 灵犀网页上游响应异常", upstream, text)
+    noteAccountCooldown(cookie, error)
     cleanup()
     throw error
   }
@@ -2119,11 +2209,8 @@ async function aigcStreamThrough({ base, cookie, payload, question, makePayload,
   })
   if (!upstream.ok) {
     const text = await upstream.text().catch(() => "")
-    let errorBody
-    try { errorBody = JSON.parse(text) } catch { errorBody = { message: text } }
-    const error = new Error(`WPS 灵犀网页上游响应异常: HTTP ${upstream.status}${text ? `：${text.slice(0, 200)}` : ""}`)
-    error.status = upstream.status
-    if (isAuditError(errorBody)) error.code = "audit_blocked"
+    const error = aigcHttpError("WPS 灵犀网页上游响应异常", upstream, text)
+    noteAccountCooldown(cookie, error)
     // 会话用完即弃；删不掉也不影响后续（每次请求都新建）。
     fetch(`${base}${AIGC_SESSIONS_PATH}/${sessionId}`, { method: "DELETE", headers: aigcHeaders(cookie, base) }).catch(() => {})
     throw error
@@ -2189,6 +2276,13 @@ function aigcHeaders(cookie, base) {
 
 // 每个请求各建一个会话：同一 session 并发会返回 event:error。
 async function aigcCreateSession(base, cookie, signal) {
+  const cooldown = accountCooldown(cookie)
+  if (cooldown) {
+    const error = new Error(cooldown.message)
+    error.status = 429
+    error.code = cooldown.code
+    throw error
+  }
   const response = await fetch(`${base}${AIGC_SESSIONS_PATH}`, {
     method: "POST",
     headers: aigcHeaders(cookie, base),
@@ -2197,8 +2291,8 @@ async function aigcCreateSession(base, cookie, signal) {
   })
   if (!response.ok) {
     const text = await response.text().catch(() => "")
-    const error = new Error(`WPS 灵犀网页会话建立失败: HTTP ${response.status}${text ? `：${text.slice(0, 200)}` : ""}`)
-    error.status = response.status
+    const error = aigcHttpError("WPS 灵犀网页会话建立失败", response, text)
+    noteAccountCooldown(cookie, error)
     throw error
   }
   const data = await response.json().catch(() => null)
@@ -3272,12 +3366,16 @@ export async function WPSLingxiAuthPlugin(input = {}, options = {}) {
           async fetch(input, init = {}) {
             const auth = await getAuth()
             const cookie = resolveCookie(auth)
-            const signal = init.signal ?? (input instanceof Request ? input.signal : undefined)
-            signal?.throwIfAborted()
             const errorResponse = (message, status = 502, code = "upstream_error") => new Response(
               JSON.stringify({ error: { message, type: "upstream_error", code } }),
               { status, headers: { "Content-Type": "application/json" } }
             )
+            const signal = init.signal ?? (input instanceof Request ? input.signal : undefined)
+            signal?.throwIfAborted()
+            const cooldown = accountCooldown(cookie)
+            if (cooldown) {
+              return errorResponse(cooldown.message, 429, cooldown.code)
+            }
 
             if (!cookie) {
               return errorResponse("WPS 灵犀未登录：请重新粘贴 Cookie", 401, "sign_in_required")
@@ -3310,6 +3408,7 @@ export async function WPSLingxiAuthPlugin(input = {}, options = {}) {
               }
               return await aigcChat({ cookie, base, body, stream, requestedModel, signal, errorResponse })
             } catch (error) {
+              noteAccountCooldown(cookie, error)
               signal?.throwIfAborted()
               return errorResponse(error?.message || String(error), chatErrorStatus(error), chatErrorCode(error))
             }
@@ -3504,6 +3603,8 @@ export const _internal = {
   aigcChat,
   aigcQuestion,
   createToolCallParser,
+  accountCooldown,
+  clearAccountCooldowns,
   thinkingModeFor,
   sanitizeSchema,
   normalizeUsage,

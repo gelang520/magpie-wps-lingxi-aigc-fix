@@ -43,6 +43,8 @@ POST /api/aigc/v3/assistant/sessions/{id}/completions
 - `tools` 默认通过提示词桥接给 `aigc` 平面；
 - `MAGPIE_LINGXI_TOOL_BRIDGE=0` 可以关闭工具桥；
 - 供应商 ID 仍是 `wps-lingxi`，账号导入数据不需要重做。
+- 额度耗尽、上游限流和 aigc 平面的明确拒绝会触发账号级对话冷却，
+  避免一次批量请求把每个坏账号都真实打一遍；签到和额度查询不受影响。
 
 `aigc` 平面的工具调用不是原生 OpenAI `tool_calls` 协议，而是插件内部的提示词桥。
 复杂代理端工具调用可能有行为差异；如果只需要普通对话，可以不用关心这一层。
@@ -78,7 +80,15 @@ registry-entry.json
 - `GLM-5.3` / `GLM-5.3-Flash`：HTTP 200。
 
 如果某个账号返回“智点额度已用完”，那是账号额度耗尽，不是这个 403 修复失效；
-Magpie 会继续轮换其他账号。
+插件会先返回 HTTP 429 和 `quota_exhausted`，并在默认 15 分钟内跳过该账号的对话请求。
+上游 429 默认冷却 60 秒；aigc 平面的 `PermissionDenied` 默认冷却 180 秒。
+需要调整时设置对应环境变量，单位为毫秒：
+
+```text
+MAGPIE_LINGXI_COOLDOWN_QUOTA_MS=900000
+MAGPIE_LINGXI_COOLDOWN_RATE_MS=60000
+MAGPIE_LINGXI_COOLDOWN_DENIED_MS=180000
+```
 
 ## 来源
 

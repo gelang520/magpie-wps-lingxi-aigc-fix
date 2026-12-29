@@ -7,6 +7,13 @@
 - 保留 `MAGPIE_LINGXI_PLANE=agent` 作为桌面通路回切开关。
 - 继续启用 `aigc` 平面的提示词工具桥；`MAGPIE_LINGXI_TOOL_BRIDGE=0` 可关闭。
 - 保持供应商 ID 为 `wps-lingxi`，已有账号、路由和模型名不需要迁移。
+- 新增账号级对话冷却：额度耗尽默认冷却 15 分钟，上游 429 默认 60 秒，
+  aigc 平面的 `PermissionDenied` 默认 180 秒；冷却只作用于对话入口，
+  不影响签到、额度查询和手动重新登录。时长可通过
+  `MAGPIE_LINGXI_COOLDOWN_QUOTA_MS`、`MAGPIE_LINGXI_COOLDOWN_RATE_MS`、
+  `MAGPIE_LINGXI_COOLDOWN_DENIED_MS` 覆盖，上限 24 小时。
+- 额度耗尽对外映射为 HTTP 429 + `quota_exhausted`，不再被外层错误映射
+  改写成 502，Magpie 能按限流语义立即轮换其他账号。
 - README 改为说明本修复版的问题、通路、安装边界和实测结果。
 
 ## 0.3.6 — 2026-11-17
