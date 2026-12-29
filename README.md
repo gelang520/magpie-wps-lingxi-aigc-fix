@@ -1,6 +1,8 @@
 # magpie-wps-lingxi-aigc-fix
 
-这是 `@kevinfx/magpie-wps-lingxi` 的社区修复版，专门处理 2026-11 之后 WPS 灵犀上游返回的：
+项目状态：正常维护（2026-12月30日）
+
+这是基于 `@kevinfx/magpie-wps-lingxi` 的社区修复版，专门处理 2026-11 之后 WPS 灵犀上游返回的：
 
 ```json
 {"code":"PermissionDenied","message":"无权限"}
