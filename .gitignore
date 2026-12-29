@@ -1,0 +1,10 @@
+*.tgz
+publish.bat
+node_modules/
+*.log
+.env
+.DS_Store
+Thumbs.db
+vendor/
+# 过程/内部文档：不进仓库
+docs/

@@ -1,0 +1,11 @@
+{
+  "package": "magpie-wps-lingxi-aigc-fix",
+  "name": "WPS 灵犀",
+  "providers": [
+    "wps-lingxi"
+  ],
+  "summary": {
+    "en": "Community WPS Lingxi provider using the web aigc plane after upstream blocked the desktop agent-runtime plane with 403.",
+    "zh": "WPS 灵犀社区修复版：上游封锁桌面 agent-runtime 通路后，改走网页 aigc 平面恢复对话与工具桥。"
+  }
+}
