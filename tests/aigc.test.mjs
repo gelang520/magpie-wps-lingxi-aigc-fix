@@ -1,4 +1,5 @@
-// 网页 aigc 平面（对话主通路）的回归测试：网络全部打桩，不碰真账号。
+// 网页 aigc 平面（MAGPIE_LINGXI_PLANE=web 排障通道）的回归测试：网络全部打桩。
+process.env.MAGPIE_LINGXI_PLANE = "web"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { WPSLingxiAuthPlugin, _internal } from '../index.mjs'
@@ -348,4 +349,31 @@ test('plain angle brackets in text never parse as tool calls', () => {
     ...parser.flush(),
   ]
   for (const event of events) assert.equal(event.type, 'text')
+})
+
+test('Responses API input is normalized before the aigc plane builds its prompt', () => {
+  const out = _internal.normalizeResponsesRequest({
+    model: 'deepseek-v4.1-flash',
+    instructions: '系统提示',
+    input: [
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: '杭州天气？' }] },
+      { type: 'function_call', call_id: 'call_1', name: 'get_weather', arguments: '{"city":"杭州"}' },
+      { type: 'function_call_output', call_id: 'call_1', output: '晴 26℃' },
+    ],
+    tools: [{ type: 'function', name: 'get_weather', description: '查天气', parameters: { type: 'object' } }],
+    reasoning: { effort: 'high' },
+    max_output_tokens: 512,
+  })
+  assert.equal(out.messages[0].role, 'system')
+  assert.equal(out.messages[0].content, '系统提示')
+  assert.equal(out.messages[1].role, 'user')
+  assert.equal(out.messages[1].content[0].text, '杭州天气？')
+  assert.equal(out.messages[2].tool_calls[0].function.name, 'get_weather')
+  assert.equal(out.messages[3].role, 'tool')
+  assert.equal(out.tools[0].function.name, 'get_weather')
+  assert.equal(out.reasoning_effort, 'high')
+  assert.equal(out.max_tokens, 512)
+  // 已有 messages 的普通 Chat Completions 请求原样返回。
+  const plain = { model: 'deepseek-v4.1-flash', messages: [{ role: 'user', content: 'hi' }] }
+  assert.equal(_internal.normalizeResponsesRequest(plain), plain)
 })

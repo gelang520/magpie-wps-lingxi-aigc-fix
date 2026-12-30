@@ -1,13 +1,13 @@
 {
   "name": "magpie-wps-lingxi-aigc-fix",
-  "version": "0.3.6-aigc-fix.1",
-  "description": "Community aigc-plane fix for WPS Lingxi in Magpie: avoids the blocked agent-runtime plane and restores chat/tool requests",
+  "version": "0.3.6-agent-fix.1",
+  "description": "Community fix for WPS Lingxi in Magpie: desktop agent-runtime plane by default, web aigc plane and cowork_web WS channel off, runs isolated per thread_id, account cooldowns",
   "type": "module",
   "main": "./index.mjs",
   "exports": "./index.mjs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/try2223/magpie-wps-lingxi-aigc-fix.git"
+    "url": "git+https://github.com/gelang520/magpie-wps-lingxi-aigc-fix.git"
   },
   "files": [
     "index.mjs",
@@ -28,7 +28,8 @@
     "plugin",
     "auth",
     "provider",
-    "aigc",
+    "agent-runtime",
+    "desktop-plane",
     "403-fix",
     "community-fix"
   ],

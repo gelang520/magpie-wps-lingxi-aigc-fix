@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.3.6-agent-fix.1 — 2026-12-31
+
+- 默认改回桌面 `agent-runtime` 平面（桌面号实测 HTTP 200、原生 `tool_calls`）：
+  `POST /api/aioffice/v1/cowork/sessions` → `POST /api/public/v1/credits/runs` →
+  `POST /api/public/v1/agent-runtime/chat/completions`。网页 `aigc` 平面只在
+  `MAGPIE_LINGXI_PLANE=web`（或 `aigc`）时作为排障通道启用；`cowork_web` WS
+  建群通道停用，`runGroupTaskConversation` 直接返回失败，`group_chat`
+  一次性任务保持 `incomplete`，签到流程跳过 `imchat/channels`。
+- 修复连续请求 `409 ResourceConflict`：新增 `conversationThreadId` 与
+  `chatRunKey`，`ensureRun` 增加第 9 个参数 `cache`。带稳定 `thread_id`
+  （`client_metadata.thread_id` / `metadata.thread_id` / `thread_id` /
+  `conversation_id`，长度 ≤ 512）的请求按 `thread:` 前缀复用同一
+  session/run 续上下文；缺 `thread_id` 的请求 key 带 `Date.now()` 与自增序号，
+  每次新建 session/run；签到任务会话 `runTaskConversation` 使用 `task:` 前缀
+  key 并传 `cache=false`，每次新建 run。
+- 缓存 run 收到 HTTP 403 `PermissionDenied` 时清掉缓存并原样透传；
+  stale run 仍按原逻辑重建一次并重试。
+- 模型目录按 2026-12-31 实测更新为 15 个真实 id：`deepseek-v4.1-flash-1214`、
+  `deepseek-v4-pro-0813`、`qwen3.8_flash`、`qwen4_max`、`mimo-v2.6-pro`、
+  `GLM-5.4`、`GLM-5.3-Flash`、`GLM-5.3`、`minimax_m4`、
+  `doubao-seed-2-2-turbo-261215`、`coze-2-2-turbo-261215`、`kimi-k3.2-flash`、
+  `kimi-k3.1-pro`、`hy4`、`hy4-flash`。
+- 提示词预算：整轮默认 320KB（`MAGPIE_LINGXI_MAX_PROMPT_KB`，下限 32），
+  单条默认 48KB（`MAGPIE_LINGXI_MAX_MESSAGE_KB`，下限 4）；超限从最老历史裁剪
+  并留一行「已省略 N 条历史」标记，单条超长掐头去尾，修复 400
+  「输入与申请的输出预算超过模型总上下文容量」。
+- 保留账号级对话冷却：额度耗尽 15 分钟并对外映射 HTTP 429 +
+  `quota_exhausted`，上游 429 冷却 60 秒，`PermissionDenied` 冷却 180 秒；
+  冷却只拦对话入口，签到与额度查询照常。
+- 回归：`node --test` 180 项（178 pass / 0 fail / 2 skipped），真号 loader
+  实测 5/5（非流式、流式、tools、`reasoning_effort=max`、329.1KB 长上下文）。
+
 ## 0.3.6-aigc-fix.1 — 2026-12-30
 
 - 将普通对话默认切回网页端 `aigc` 平面，绕开上游对 `agent-runtime` 平面的 403
@@ -12,8 +44,8 @@
   不影响签到、额度查询和手动重新登录。时长可通过
   `MAGPIE_LINGXI_COOLDOWN_QUOTA_MS`、`MAGPIE_LINGXI_COOLDOWN_RATE_MS`、
   `MAGPIE_LINGXI_COOLDOWN_DENIED_MS` 覆盖，上限 24 小时。
-- 额度耗尽对外映射为 HTTP 429 + `quota_exhausted`，不再被外层错误映射
-  改写成 502，Magpie 能按限流语义立即轮换其他账号。
+- 额度耗尽对外映射为 HTTP 429 + `quota_exhausted`，外层错误映射保持原状态，
+  Magpie 能按限流语义立即轮换其他账号。
 - README 改为说明本修复版的问题、通路、安装边界和实测结果。
 
 ## 0.3.6 — 2026-11-17

@@ -1,5 +1,6 @@
 // agent-runtime 平面与登录归一的单测（网络全部打桩，不碰真上游）。
-// 默认对话通路已是网页 aigc 平面；这里显式切回桌面平面来覆盖它的逻辑。
+// 默认对话通路就是桌面 agent-runtime 平面；这里显式写死环境变量，防止外部
+// MAGPIE_LINGXI_PLANE=web 干扰单测。
 process.env.MAGPIE_LINGXI_PLANE = "agent"
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -302,6 +303,90 @@ test('a stale run is rebuilt once and retried', async () => {
   }
 })
 
+test('requests without a stable thread_id each create a fresh session/run (409 regression)', async () => {
+  const plugin = await WPSLingxiAuthPlugin()
+  const loader = await plugin.auth.loader(async () => ({ cookie: COOKIE }))
+  let sessions = 0
+  let runs = 0
+  const chats = []
+  const net = installFetch((call) => {
+    if (call.url.endsWith('/api/aioffice/v1/cowork/sessions')) {
+      sessions += 1
+      return Response.json({ code: 'Success', data: { session_id: `fresh-s${sessions}` } })
+    }
+    if (call.url.endsWith('/api/public/v1/credits/runs')) {
+      runs += 1
+      return Response.json({ code: 'Success', data: { run_id: `fresh-r${runs}` } })
+    }
+    if (call.url.includes('/agent-runtime/chat/completions')) {
+      chats.push(call)
+      return sse([{ code: 'Success', choices: [{ index: 0, text: `答${chats.length}`, finish_reason: 'stop' }] }])
+    }
+    return new Response('not found', { status: 404 })
+  })
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const res = await loader.fetch('https://mock', {
+        body: JSON.stringify({
+          model: 'deepseek-v4.1-flash-1214',
+          stream: false,
+          messages: [{ role: 'user', content: `第${i + 1}轮` }],
+        }),
+      })
+      assert.equal(res.status, 200)
+      assert.equal((await res.json()).choices[0].message.content, `答${i + 1}`)
+    }
+    assert.equal(sessions, 2, 'no thread_id must not reuse the previous cowork session')
+    assert.equal(runs, 2, 'no thread_id must not reuse the previous run (avoids 409 ResourceConflict)')
+    assert.deepEqual(chats.map((call) => call.headers['x-cc-run-id']), ['fresh-r1', 'fresh-r2'])
+  } finally {
+    net.restore()
+  }
+})
+
+test('requests with the same stable thread_id reuse one session/run for context', async () => {
+  const plugin = await WPSLingxiAuthPlugin()
+  const loader = await plugin.auth.loader(async () => ({ cookie: COOKIE }))
+  let sessions = 0
+  let runs = 0
+  const chats = []
+  const net = installFetch((call) => {
+    if (call.url.endsWith('/api/aioffice/v1/cowork/sessions')) {
+      sessions += 1
+      return Response.json({ code: 'Success', data: { session_id: `thread-s${sessions}` } })
+    }
+    if (call.url.endsWith('/api/public/v1/credits/runs')) {
+      runs += 1
+      return Response.json({ code: 'Success', data: { run_id: `thread-r${runs}` } })
+    }
+    if (call.url.includes('/agent-runtime/chat/completions')) {
+      chats.push(call)
+      return sse([{ code: 'Success', choices: [{ index: 0, text: `续${chats.length}`, finish_reason: 'stop' }] }])
+    }
+    return new Response('not found', { status: 404 })
+  })
+  try {
+    for (let i = 0; i < 2; i += 1) {
+      const res = await loader.fetch('https://mock', {
+        body: JSON.stringify({
+          model: 'kimi-k3.2-flash',
+          stream: false,
+          client_metadata: { thread_id: 'conv-thread-abc' },
+          messages: [{ role: 'user', content: i ? '继续' : '第一句' }],
+        }),
+      })
+      assert.equal(res.status, 200)
+      assert.equal((await res.json()).choices[0].message.content, `续${i + 1}`)
+    }
+    assert.equal(sessions, 1, 'stable thread_id must reuse the cowork session')
+    assert.equal(runs, 1, 'stable thread_id must reuse the run')
+    assert.deepEqual(chats.map((call) => call.headers['x-cc-run-id']), ['thread-r1', 'thread-r1'])
+    assert.equal(chats[1].body.messages[0].content, '继续', 'each request carries its own latest message')
+  } finally {
+    net.restore()
+  }
+})
+
 for (const stream of [false, true]) {
   test(`HTTP 403 PermissionDenied is preserved and invalidates the cached run (stream=${stream})`, async () => {
     const plugin = await WPSLingxiAuthPlugin()
@@ -353,6 +438,8 @@ for (const stream of [false, true]) {
       assert.equal(authReads, 1, 'permission failure must not request another credential')
       assert.equal(net.calls.some((call) => call.url.includes('lingxi.kdocs.cn')), false)
 
+      // 403 会记 3 分钟账号冷却；这里验证的是下一次请求能重新建 run，先清冷却。
+      _internal.clearAccountCooldowns()
       const recovered = await request()
       assert.equal(recovered.status, 200)
       if (stream) {
@@ -427,66 +514,28 @@ test('checkin marks an expired cookie for re-login', async () => {
   }
 })
 
-test('a group_chat one-time task is completed by creating and deleting a channel', async () => {
+test('a group_chat one-time task stays incomplete because the web WS channel is off', async () => {
   const plugin = await WPSLingxiAuthPlugin()
-  class FakeWS {
-    constructor(url) { FakeWS.last = this; this.url = url; this.sent = [] }
-    send(data) { this.sent.push(String(data)); queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({ event: 'run.end' }) })) }
-    close() {}
-    set onopen(fn) { queueMicrotask(() => fn?.()) }
-    set onerror(fn) {}
-    set onmessage(fn) { this._m = fn }
-    get onmessage() { return this._m }
-  }
-  _internal.setGroupWSFactory((url, opts) => new FakeWS(url, opts))
-  let phase = 0
+  _internal.setGroupWSFactory(() => { throw new Error('the web WS channel must stay off') })
   const net = installFetch((call) => {
     if (call.url.endsWith('/api/public/v1/tasks')) {
       const daily = { task_key: 'daily_check_in', type: 'daily', status: 'claimed', reward_amount: 100, extra: { consecutive_days: 2 } }
-      const group = phase === 0
-        ? { task_key: 'try_group_chat', type: 'one_time', status: 'incomplete', action: 'group_chat', reward_amount: 400 }
-        : { task_key: 'try_group_chat', type: 'one_time', status: 'claimable', action: 'group_chat', reward_amount: 400 }
+      const group = { task_key: 'try_group_chat', type: 'one_time', status: 'incomplete', action: 'group_chat', reward_amount: 400 }
       const tasks = [daily, group]
       return Response.json({ result: 'ok', data: { tasks } })
     }
     if (call.url.includes('/api/public/v1/credits/balance')) return Response.json({ data: { total_balance: 500 } })
-    if (call.url.includes('/api/public/v1/session_list')) {
-      return Response.json({ result: 'ok', data: { list: [{ session_id: 'done-1', status: 'finished' }, { session_id: 'running-1', status: 'running' }] } })
-    }
-    if (call.url.endsWith('/api/aioffice/v1/cowork/sessions')) {
-      return Response.json({ data: { session_id: 'gw1' } })
-    }
-    if (call.url.endsWith('/api/public/v1/sessions/done-1')) {
-      return Response.json({ data: { execution_status: 'completed' } })
-    }
-    if (call.url.endsWith('/api/public/v1/sessions/running-1')) {
-      return Response.json({ data: { execution_status: 'running' } })
-    }
-    if (call.url.endsWith('/api/imchat/v1/channels') && call.method === 'POST') {
-      assert.equal(call.body.session_id, 'gw1')
-      return Response.json({ code: 'Success', data: { channel_id: 'ch-1' } })
-    }
-    if (call.url.endsWith('/api/imchat/v1/channels/ch-1') && call.method === 'DELETE') {
-      phase = 1
-      return Response.json({ code: 'Success', data: {} })
-    }
-    if (call.url.includes('/tasks/try_group_chat/claim')) {
-      return Response.json({ result: 'ok', data: { reward_amount: 400 } })
-    }
     return new Response('not found', { status: 404 })
   })
   try {
     const result = await plugin.auth.checkin(async () => ({ cookie: COOKIE }))
-    assert.equal(result.outcome, 'claimed')
-    assert.equal(result.credit, 400)
-    assert.ok(net.calls.some((c) => c.url.endsWith('/api/imchat/v1/channels') && c.method === 'POST'))
-    assert.ok(net.calls.some((c) => c.url.endsWith('/api/imchat/v1/channels/ch-1') && c.method === 'DELETE'))
-    assert.ok(net.calls.some((c) => c.url.includes('/tasks/try_group_chat/claim')))
-    const ws = FakeWS.last
-    assert.ok(ws.url.includes('/completions/ws') && ws.url.includes('gw1'), 'WS 要连到会话的 completions/ws')
-    assert.ok(ws.sent.some((d) => d.includes('user.input') && d.includes('plan_pro')), 'WS 要发 user.input')
-    const gwSession = net.calls.find((c) => c.url.endsWith('/api/aioffice/v1/cowork/sessions') && c.body?.session_type === 'cowork_web')
-    assert.ok(gwSession, '群任务要先建 cowork_web 会话')
+    assert.equal(result.outcome, 'done')
+    assert.equal(result.credit, undefined)
+    assert.match(result.message, /已禁用网页 WS 建群通道/)
+    assert.equal(net.calls.some((c) => c.url.includes('/api/imchat/v1/channels')), false)
+    assert.equal(net.calls.some((c) => c.url.includes('/completions/ws')), false)
+    assert.equal(net.calls.some((c) => c.body?.session_type === 'cowork_web'), false)
+    assert.equal(net.calls.some((c) => c.url.includes('/tasks/try_group_chat/claim')), false)
   } finally {
     net.restore()
   }

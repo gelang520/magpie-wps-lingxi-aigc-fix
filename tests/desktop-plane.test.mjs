@@ -39,7 +39,8 @@ test('the agent plane keeps wps_sid and uid, drops the rest', () => {
   assert.equal(resolveCookie({ cookie: `wps_sid=${SID}; uid=7; kso_sid=x` }), `wps_sid=${SID}; uid=7`)
 })
 
-// 2026-11 起对话主通路回到网页 aigc 平面，网页平面的辅助函数重新导出。
+// 2026-12-31 起桌面 agent-runtime 平面是默认主通路；网页 aigc 平面仅作排障通道保留，
+// 它的辅助函数仍从 _internal 导出供 MAGPIE_LINGXI_PLANE=web 与单测使用。
 test('_internal exposes the web-plane helpers the chat path needs', () => {
   for (const name of ['aigcChat', 'aigcQuestion', 'createToolCallParser', 'thinkingModeFor']) {
     assert.equal(typeof _internal[name], 'function', `_internal should export ${name}`)

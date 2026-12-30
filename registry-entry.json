@@ -5,7 +5,7 @@
     "wps-lingxi"
   ],
   "summary": {
-    "en": "Community WPS Lingxi provider using the web aigc plane after upstream blocked the desktop agent-runtime plane with 403.",
-    "zh": "WPS 灵犀社区修复版：上游封锁桌面 agent-runtime 通路后，改走网页 aigc 平面恢复对话与工具桥。"
+    "en": "Community-fixed WPS Lingxi provider for Magpie: desktop agent-runtime plane only (web aigc plane and cowork_web WS channel are off), runs isolated per thread_id, account cooldowns for quota, 429 and PermissionDenied.",
+    "zh": "WPS 灵犀社区修复版：默认只走桌面 agent-runtime 平面，网页 aigc 与 cowork_web WS 建群通道停用；run 按 thread_id 隔离，缺 thread_id 每次新建；带账号级冷却与额度 429 映射。"
   }
 }

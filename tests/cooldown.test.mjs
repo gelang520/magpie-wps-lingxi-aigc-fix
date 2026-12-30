@@ -5,7 +5,7 @@ import { WPSLingxiAuthPlugin, _internal } from '../index.mjs'
 
 const EXHAUSTED = `wps_sid=${'Q' + 'a'.repeat(31)}`
 const VALID = `wps_sid=${'V' + 'b'.repeat(31)}`
-const SESSION = '/api/aigc/v3/assistant/sessions'
+const SESSION = '/api/aioffice/v1/cowork/sessions'
 
 async function withPlugin(run) {
   const plugin = await WPSLingxiAuthPlugin()
@@ -33,7 +33,7 @@ async function withPlugin(run) {
 
 function body() {
   return JSON.stringify({
-    model: 'deepseek-v4.1-flash',
+    model: 'deepseek-v4.1-flash-1214',
     messages: [{ role: 'user', content: 'hello' }],
   })
 }
